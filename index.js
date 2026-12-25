@@ -39,4 +39,6 @@ io.on('connect', (socket) => {
   })
 })
 
-httpServer.listen(80, () => {console.log(`Server started \nURL: http://${ip.address()}`)});
+const PORT = process.env.PORT || 80;
+
+httpServer.listen(PORT, () => {console.log(`Server started \nURL: http://${ip.address()}:${PORT}`)});
