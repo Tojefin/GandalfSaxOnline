@@ -33,7 +33,8 @@
 
   function playbackRate(error) {
     if (Math.abs(error) <= 0.012) return 1;
-    return 1 + Math.max(-0.02, Math.min(0.02, error * 0.5));
+    const limit = Math.abs(error) > 0.1 ? 0.08 : 0.02;
+    return 1 + Math.max(-limit, Math.min(limit, error * 0.5));
   }
 
   const api = { positionAt, phaseError, clockSample, estimateClock, playbackRate };

@@ -14,6 +14,10 @@
   let calibrationTimer;
   let lastCorrection = -Infinity;
   let lastSeek = -Infinity;
+  let pendingSeek = null;
+  let settleUntil = -Infinity;
+  let seekLead = 0;
+  let seekSamples = 0;
   let lastStatus = -Infinity;
   let needsAlignment = true;
   let lastError = null;
@@ -42,24 +46,50 @@
       const error = lastError === null ? '—' : `${Math.round(lastError * 1000)} мс`;
       const stale = now - clockUpdatedAt > 60000 ? ' · часы устарели' : '';
       status.textContent = `Отклонение: ${error} · оценка ошибки часов: ${Math.ceil(clock.uncertainty)} мс` +
+        ` · скорость: ${video.playbackRate.toFixed(3)}` +
+        ` · компенсация перемотки: ${Math.round(seekLead * 1000)} мс` +
+        (pendingSeek ? ' · ожидание кадра после перемотки' : '') +
         (frameCallbacks ? '' : ' · без контроля вывода кадров') +
         (socket.connected ? '' : ' · нет связи') + stale;
     }
   }
 
-  function correct(localTime, mediaTime, force = false) {
+  function correct(localTime, mediaTime, force = false, displayedFrame = false) {
     if (!clock || !mediaMatches() || document.hidden || video.paused || video.seeking ||
         video.readyState < 3) return;
+    const now = performance.now();
+    if (pendingSeek) {
+      // seeked/playing can precede the actual decoded frame on mobile devices.
+      if (!pendingSeek.ready || (frameCallbacks && !displayedFrame)) return;
+      const age = localTime - pendingSeek.started;
+      const target = positionAt(localTime + clock.offset, timeline.duration);
+      const residual = phaseError(target, mediaTime, timeline.duration);
+      // Learn effective lost playback time, not just seeked-event latency.
+      // Ignore long stalls and samples spanning a clock recalibration.
+      if (age >= 0 && age < 2000 && Math.abs(clock.offset - pendingSeek.offset) < 10) {
+        const delay = Math.max(0, Math.min(1, pendingSeek.lead + residual));
+        seekLead = seekSamples ? seekLead * 0.5 + delay * 0.5 : delay;
+        seekSamples++;
+      }
+      pendingSeek = null;
+      settleUntil = now + 1200;
+      lastSeek = now;
+      needsAlignment = false;
+      force = true;
+    }
     if (!force && localTime - lastCorrection < 100) return;
     lastCorrection = localTime;
     const target = positionAt(localTime + clock.offset, timeline.duration);
     const error = phaseError(target, mediaTime, timeline.duration);
     lastError = error;
-    if ((needsAlignment || Math.abs(error) > 0.1) &&
-        Math.abs(error) > 0.012 && performance.now() - lastSeek > 1500) {
-      // Seek to "now", not a future frame's expected display time.
-      const currentTarget = positionAt(performance.now() + clock.offset, timeline.duration);
-      lastSeek = performance.now();
+    // Let rate correction recover sub-second lag without repeatedly stalling
+    // the decoder. A new hard seek is allowed only after a recovery window.
+    if ((needsAlignment || Math.abs(error) > 1) &&
+        Math.abs(error) > 0.012 && now >= settleUntil &&
+        (needsAlignment || now - lastSeek > 8000)) {
+      const currentTarget = positionAt(now + clock.offset + seekLead * 1000, timeline.duration);
+      lastSeek = now;
+      pendingSeek = { started: now, offset: clock.offset, lead: seekLead, ready: false };
       needsAlignment = false;
       video.playbackRate = 1;
       video.currentTime = currentTarget;
@@ -117,6 +147,12 @@
         configuration.src !== '/gandalfSax.mp4' ||
         !Number.isFinite(configuration.duration) || configuration.duration <= 0) return;
     timeline = configuration;
+    pendingSeek = null;
+    settleUntil = -Infinity;
+    seekLead = 0;
+    seekSamples = 0;
+    lastSeek = -Infinity;
+    lastCorrection = -Infinity;
     clock = null;
     lastError = null;
     needsAlignment = true;
@@ -131,20 +167,32 @@
   });
   socket.on('online', count => { online.textContent = `Онлайн: ${count}`; });
 
-  video.addEventListener('play', () => { needsAlignment = true; });
-  video.addEventListener('playing', () => {
+  video.addEventListener('play', () => {
+    pendingSeek = null;
     needsAlignment = true;
+  });
+  video.addEventListener('playing', () => {
+    // This also fires after our own seeks: it must not trigger another seek.
     correct(performance.now(), video.currentTime, true);
   });
-  video.addEventListener('pause', () => { video.playbackRate = 1; });
+  video.addEventListener('pause', () => {
+    pendingSeek = null;
+    video.playbackRate = 1;
+  });
   video.addEventListener('loadedmetadata', () => {
     needsAlignment = true;
     updateStatus();
   });
-  video.addEventListener('seeked', () => correct(performance.now(), video.currentTime, true));
+  video.addEventListener('seeked', () => {
+    if (pendingSeek) pendingSeek.ready = true;
+    correct(performance.now(), video.currentTime, true);
+  });
   document.addEventListener('visibilitychange', () => {
     needsAlignment = true;
-    if (document.hidden) video.playbackRate = 1;
+    if (document.hidden) {
+      pendingSeek = null;
+      video.playbackRate = 1;
+    }
     else {
       restartCalibration();
     }
@@ -156,7 +204,7 @@
 
   if (frameCallbacks) {
     const onFrame = (now, metadata) => {
-      correct(metadata.expectedDisplayTime, metadata.mediaTime);
+      correct(metadata.expectedDisplayTime, metadata.mediaTime, false, true);
       video.requestVideoFrameCallback(onFrame);
     };
     video.requestVideoFrameCallback(onFrame);

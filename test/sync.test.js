@@ -41,6 +41,8 @@ test('rate correction has a dead band and bounded audio-friendly speed changes',
   assert.equal(playbackRate(0.1), 1.02);
   assert.equal(playbackRate(-0.1), 0.98);
   assert.ok(playbackRate(0.02) > 1);
+  assert.equal(playbackRate(0.8), 1.08);
+  assert.equal(playbackRate(-0.8), 0.92);
 });
 
 test('reads exact duration from the provided MP4 without decoding media', () => {
