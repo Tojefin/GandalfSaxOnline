@@ -1,44 +1,65 @@
 const express = require('express');
-const { createServer } = require("http");
-const { Server } = require("socket.io");
-const ip = require("ip");
+const { createServer } = require('http');
+const { performance } = require('perf_hooks');
+const { randomUUID } = require('crypto');
+const { Server } = require('socket.io');
+const ip = require('ip');
 const path = require('path');
+const { movieDuration } = require('./lib/media');
 
-const app = express();
-app.use('/', express.static(path.join(__dirname, 'client')))
+function createApplication() {
+  const app = express();
+  const httpServer = createServer(app);
+  const io = new Server(httpServer);
+  const startedAt = performance.now();
+  const timeline = {
+    id: randomUUID(),
+    src: '/gandalfSax.mp4',
+    duration: movieDuration(path.join(__dirname, 'client', 'gandalfSax.mp4'))
+  };
+  const now = () => performance.now() - startedAt;
+  app.use('/', express.static(path.join(__dirname, 'client')));
 
-const httpServer = createServer(app);
-const io = new Server(httpServer);
+  let onlineChanged = false;
+  const onlineTimer = setInterval(() => {
+    if (onlineChanged) {
+      io.emit('online', io.engine.clientsCount);
+      onlineChanged = false;
+    }
+  }, 10000);
+  onlineTimer.unref();
+  httpServer.on('close', () => clearInterval(onlineTimer));
 
-let time = 0
-let users = new Set();
+  io.on('connection', socket => {
+    onlineChanged = true;
+    socket.emit('online', io.engine.clientsCount);
+    socket.emit('timeline', timeline);
+    let lastClockRequest = -Infinity;
 
-setInterval(()=>{
-  io.emit('online', users.size)
-}, 10000)
+    socket.on('clock', reply => {
+      const received = now();
+      if (typeof reply !== 'function') return;
+      // Per-connection limit; normal calibration samples are spaced by 200 ms.
+      if (received - lastClockRequest < 150) {
+        reply({ retry: true });
+        return;
+      }
+      lastClockRequest = received;
+      reply({ id: timeline.id, received, sent: now() });
+    });
 
-setInterval(()=> {
-  time += 10010
-  if (time > 117000) {
-    time = 0
-  }
-  io.emit('sync', time)
-}, 10000)
+    socket.on('disconnect', () => { onlineChanged = true; });
+  });
 
-io.on('connect', (socket) => {
+  return { app, httpServer, io, timeline };
+}
 
-  users.add(socket.id)
-  socket.emit('online', users.size)
+if (require.main === module) {
+  const { httpServer } = createApplication();
+  const port = process.env.PORT || 80;
+  httpServer.listen(port, () => {
+    console.log(`Server started\nURL: http://${ip.address()}:${port}`);
+  });
+}
 
-  socket.on("disconnecting", () => {
-    users.delete(socket.id)
-  })
-
-  socket.on("sync", ()=>{
-    socket.emit('sync', time)
-  })
-})
-
-const PORT = process.env.PORT || 80;
-
-httpServer.listen(PORT, () => {console.log(`Server started \nURL: http://${ip.address()}:${PORT}`)});
+module.exports = { createApplication };

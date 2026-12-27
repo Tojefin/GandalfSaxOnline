@@ -8,7 +8,8 @@
     "start": "node index.js",
     "dev": "nodemon index.js",
     "build": "pkg .",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test",
+    "test:load": "node scripts/check-load.js"
   },
   "pkg": {
     "assets": "client/**/*",
@@ -24,6 +25,7 @@
     "socket.io": "^4.5.3"
   },
   "devDependencies": {
-    "nodemon": "^2.0.20"
+    "nodemon": "^2.0.20",
+    "socket.io-client": "^4.5.3"
   }
 }
